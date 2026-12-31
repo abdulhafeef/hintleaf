@@ -90,7 +90,12 @@ def _document(
 
 
 def index_documents(
-    db: sqlite3.Connection, stop: Event, limits: Limits, root: Path | None
+    db: sqlite3.Connection,
+    stop: Event,
+    limits: Limits,
+    root: Path | None,
+    *,
+    only: Path | None = None,
 ) -> None:
     _require_fts(db)
     # Tokens have already been case-folded. ASCII treats non-ASCII marks as
@@ -101,14 +106,15 @@ def index_documents(
                BEGIN DELETE FROM terms WHERE rowid=OLD.id; END""")
     # Refresh eligible legacy containers once. Keep their old text on failure.
     name = str(root) if root else None
-    rows = db.execute(
-        """SELECT * FROM files WHERE (document IS NULL OR document IN
+    sql = """SELECT * FROM files WHERE (document IS NULL OR document IN
         (SELECT id FROM documents WHERE extractor IN ('pdf-1','pdf-2','docx-1')))
         AND EXISTS
         (SELECT 1 FROM membership JOIN roots USING(root)
-         WHERE membership.path=files.path AND content=1 AND (? IS NULL OR root=?))""",
-        (name, name),
-    )
+         WHERE membership.path=files.path AND content=1 AND (? IS NULL OR root=?))"""
+    if only is None:
+        rows = db.execute(sql, (name, name))
+    else:
+        rows = db.execute(sql + " AND files.path=?", (name, name, str(only)))
     for row in rows:
         check_cancel(stop)
         file = record(row)

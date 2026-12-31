@@ -221,3 +221,43 @@ def refresh(
                     raise BlockingIOError("Source changed while synchronizing")
         _check_storage(volumes, stop)
         check_cancel(stop)
+
+
+def edit_sample(db: sqlite3.Connection, path: Path) -> FileInfo | None:
+    """Only an extant, unaliased file in a registered root can take the shortcut."""
+    row = db.execute("SELECT identity FROM files WHERE path=?", (str(path),)).fetchone()
+    if not row or not row["identity"]:
+        return None
+    info = path.lstat()
+    if info.st_nlink != 1 or identity(info) != row["identity"]:
+        return None
+    file = FileInfo.from_stat(path, info)
+    return file if permitted(db, file) else None
+
+
+def refresh_edit(sample: FileInfo, stop: Event) -> None:
+    """Reconcile one in-place write without changing root membership or history."""
+    path = sample.path
+    with database(location(), write=True) as db:
+        check_cancel(stop)
+        if edit_sample(db, path) != sample:
+            raise BlockingIOError("Edit did not stabilize")
+        old = db.execute(
+            "SELECT document FROM files WHERE path=?", (str(path),)
+        ).fetchone()[0]
+        db.execute(
+            """UPDATE files SET size=?,mtime=?,ctime=?,document=NULL,error=NULL
+                   WHERE path=?""",
+            (sample.size, sample.mtime_ns, sample.ctime_ns, str(path)),
+        )
+        if permitted(db, sample, content=True):
+            index_documents(db, stop, DEFAULT_LIMITS, None, only=path)
+        if old is not None:
+            db.execute(
+                """DELETE FROM documents WHERE id=? AND NOT EXISTS
+                         (SELECT 1 FROM files WHERE document=?)""",
+                (old, old),
+            )
+        if edit_sample(db, path) != sample:
+            raise BlockingIOError("Edit changed during indexing")
+        check_cancel(stop)

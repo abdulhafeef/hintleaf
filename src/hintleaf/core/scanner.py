@@ -3,7 +3,7 @@
 import os
 import stat
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
@@ -58,6 +58,7 @@ def scan(
     exclude: Iterable[str] = (),
     extensions: Iterable[str] = (),
     cancel: Event | None = None,
+    on_directory: Callable[[Path, int], None] | None = None,
 ) -> ScanResult:
     """Collect regular file metadata without opening file contents."""
     result = ScanResult()
@@ -127,6 +128,8 @@ def scan(
                 result.repeated_directories += 1
                 continue
 
+            if on_directory:
+                on_directory(directory, info.st_dev)
             with os.scandir(directory) as entries:
                 seen.add(key)
                 result.directories += 1
