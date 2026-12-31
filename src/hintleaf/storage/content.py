@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+import sys
 from collections import deque
 from collections.abc import Iterable, Iterator
 from itertools import groupby
@@ -15,6 +16,8 @@ from ..extraction.models import Document, Limits
 from ..search import Hit, Results, query_terms, tokens, words
 from .database import database, has_fts, location
 from .sources import available, check_cancel, permitted, record
+
+_RECHECK_CONTENT = sys.platform == "win32"
 
 
 def _require_fts(db: sqlite3.Connection) -> None:
@@ -106,15 +109,19 @@ def index_documents(
                BEGIN DELETE FROM terms WHERE rowid=OLD.id; END""")
     # Refresh eligible legacy containers once. Keep their old text on failure.
     name = str(root) if root else None
-    sql = """SELECT * FROM files WHERE (document IS NULL OR document IN
+    # Windows path ctime can be creation time. Recheck the digest even
+    # when size and mtime match, reusing extracted passages on a cache hit.
+    sql = """SELECT * FROM files WHERE (? OR document IS NULL OR document IN
         (SELECT id FROM documents WHERE extractor IN ('pdf-1','pdf-2','docx-1')))
         AND EXISTS
         (SELECT 1 FROM membership JOIN roots USING(root)
          WHERE membership.path=files.path AND content=1 AND (? IS NULL OR root=?))"""
     if only is None:
-        rows = db.execute(sql, (name, name))
+        rows = db.execute(sql, (_RECHECK_CONTENT, name, name))
     else:
-        rows = db.execute(sql + " AND files.path=?", (name, name, str(only)))
+        rows = db.execute(
+            sql + " AND files.path=?", (_RECHECK_CONTENT, name, name, str(only))
+        )
     for row in rows:
         check_cancel(stop)
         file = record(row)

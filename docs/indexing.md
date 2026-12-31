@@ -52,6 +52,11 @@ changes file rows whose size, modification time, status time or identity
 changed. A move is reconciled as removal and addition. Hard-linked names have
 separate paths. Content versions can be reused by digest and parser.
 
+On Windows, path change time can reflect creation time. Full refresh reads
+eligible content-enabled documents again to check their digests, even if
+metadata matches. Unchanged digests reuse extracted passages. This costs
+additional I/O on Windows, including periodic reconciliation.
+
 An unchanged metadata snapshot can miss an edit on filesystems with coarse or
 restored timestamps. Content search rehashes candidates and skips mismatches.
 Use rebuild to force new extraction. Indexed results are checked against current
