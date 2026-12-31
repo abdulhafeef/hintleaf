@@ -8,7 +8,9 @@ from threading import Event
 from time import time_ns
 
 from ..core.scanner import scan
+from ..extraction.models import DEFAULT_LIMITS, Limits
 from ..search import Results, normalize, query_terms, search
+from .content import index_documents
 from .database import database, location
 from .sources import check_cancel, identity, permitted, record
 
@@ -162,6 +164,8 @@ def refresh(
     *,
     rebuild: bool = False,
     cancel: Event | None = None,
+    content: bool = False,
+    limits: Limits = DEFAULT_LIMITS,
 ) -> None:
     if rebuild and root is not None:
         raise ValueError("Rebuild operates on all registered folders")
@@ -175,7 +179,7 @@ def refresh(
             raise NotADirectoryError("Select a directory")
     with database(location(), create=root is not None, write=True) as db:
         if root is not None:
-            selected = {root: False}
+            selected = {root: content}
         else:
             selected = {
                 Path(row["root"]): bool(row["content"])
@@ -191,6 +195,8 @@ def refresh(
         for folder, enabled in selected.items():
             check_cancel(stop)
             _refresh_root(db, folder, enabled, stop)
+        if any(selected.values()):
+            index_documents(db, stop, limits, root)
         _prune(db)
         _check_storage(volumes, stop)
         check_cancel(stop)

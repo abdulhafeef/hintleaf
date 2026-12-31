@@ -5,6 +5,8 @@ import pytest
 
 from hintleaf.extraction import extract
 from hintleaf.extraction.models import Limits
+from hintleaf.storage.content import content_search
+from hintleaf.storage.indexer import refresh
 
 
 def docx_bytes(xml):
@@ -68,7 +70,7 @@ def pdf_bytes(password=False):
     return output.getvalue()
 
 
-def test_pdf_pages():
+def test_pdf_pages(folder):
     data = pdf_bytes()
     doc = extract(data, "pdf")
     assert doc.status == "partial"
@@ -80,6 +82,12 @@ def test_pdf_pages():
         "ok",
     ]
     assert [p.page for p in doc.passages] == [1, 2, 3, 4, 5]
+    (folder / "Example.PDF").write_bytes(data)
+    refresh(folder, content=True)
+    result = content_search("Google File System", extensions=["pdf"], passages=2)
+    assert result.total == 1
+    assert result.hits[0].matching_parts == 2
+    assert [r[0] for r in result.hits[0].excerpts] == ["Page 1", "Page 5"]
 
 
 def test_pdf_limits_and_errors():
@@ -89,7 +97,7 @@ def test_pdf_limits_and_errors():
     assert extract(pdf_bytes(), "pdf", Limits(seconds=0.001)).status == "limit"
 
 
-def test_docx():
+def test_docx(folder):
     data = docx_bytes("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
         <w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
         <w:r><w:t>Overview</w:t></w:r></w:p>
@@ -99,6 +107,11 @@ def test_docx():
     doc = extract(data, "docx")
     assert doc.status == "ok" and doc.passages[0].section == "Heading1"
     assert doc.passages[1].page is None
+    (folder / "Example.docx").write_bytes(data)
+    refresh(folder, content=True)
+    assert content_search("cloud architecture").hits[0].excerpts == [
+        ("Paragraph 2", "Cloud Architecture")
+    ]
     assert extract(data, "docx", Limits(expanded=20)).status == "limit"
 
 
@@ -165,6 +178,29 @@ def test_worker_cleanup_and_bad_output(monkeypatch):
     for proc in launched:
         assert proc.poll() is not None
         assert proc.stdin.closed and proc.stdout.closed
+
+
+def test_parser_failure_isolated(folder, monkeypatch):
+    from hintleaf.storage import content
+    from hintleaf.storage.database import database, location
+
+    (folder / "bad.docx").write_bytes(b"broken")
+    (folder / "good.txt").write_text("readable")
+    original = content.extract
+
+    def unavailable(data, kind, *args):
+        if kind == "docx":
+            raise OSError("cannot launch")
+        return original(data, kind, *args)
+
+    monkeypatch.setattr(content, "extract", unavailable)
+    refresh(folder, content=True)
+    assert content_search("readable").total == 1
+    with database(location()) as db:
+        assert (
+            db.execute("SELECT error FROM files WHERE error IS NOT NULL").fetchone()[0]
+            == "Document worker unavailable"
+        )
 
 
 def test_docx_text_cap_and_structure():

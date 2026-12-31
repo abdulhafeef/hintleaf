@@ -4,10 +4,12 @@ import hashlib
 import os
 import stat
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
+from typing import BinaryIO
 
 from .models import FileInfo, ScanError
 
@@ -22,12 +24,21 @@ def _check(file: FileInfo, current: os.stat_result) -> None:
         raise OSError("File changed since scanning")
 
 
-def fingerprint(file: FileInfo, cancel: Event | None = None) -> str | None:
-    """Return a hex digest, or None if cancelled. Raise OSError on stale data."""
-    digest = hashlib.sha256()
+@contextmanager
+def checked_reader(file: FileInfo) -> Iterator[BinaryIO]:
+    """Check the opened object as well as the path around every protected read."""
     _check(file, file.path.lstat())
     with file.path.open("rb") as stream:
         _check(file, os.fstat(stream.fileno()))
+        yield stream
+        _check(file, os.fstat(stream.fileno()))
+    _check(file, file.path.lstat())
+
+
+def fingerprint(file: FileInfo, cancel: Event | None = None) -> str | None:
+    """Return a hex digest, or None if cancelled. Raise OSError on stale data."""
+    digest = hashlib.sha256()
+    with checked_reader(file) as stream:
         while True:
             if cancel is not None and cancel.is_set():
                 return None
@@ -35,8 +46,6 @@ def fingerprint(file: FileInfo, cancel: Event | None = None) -> str | None:
             if not chunk:
                 break
             digest.update(chunk)
-        _check(file, os.fstat(stream.fileno()))
-    _check(file, file.path.lstat())
     return digest.hexdigest()
 
 
