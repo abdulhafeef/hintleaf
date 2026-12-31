@@ -11,7 +11,8 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.4", "ruff>=0.12"]
+dev = ["pytest>=8.4", "ruff>=0.12", "coverage>=7.10"]
+documents = ["pypdf>=6.21.4,<7"]
 
 [project.scripts]
 hintleaf = "hintleaf.cli:main"
