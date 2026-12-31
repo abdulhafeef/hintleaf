@@ -135,3 +135,210 @@ names, 920.744/950.498 ms for 3,000 content matches, and 83.599/25.206 ms
 for the hard links. One separately instrumented broad content call spent
 259.2 of 934.3 ms in fingerprint calls, including file operations and
 metadata checks. This time cannot be attributed solely to SHA-256 arithmetic.
+
+## 0.3 development measurements
+
+The preceding tables describe 0.2. These new Linux runs used the same
+i3-7100U, 7.6 GiB RAM, Python 3.14.10, pypdf 6.21.4 and temporary files on
+tmpfs. The 0.2 comparison package was built from ceb61e6 in a separate
+environment. No personal index or release artifact was used.
+
+### Structural queries
+
+`python benchmarks/academic.py` generates 12 labelled Markdown lecture notes
+and 12 competing reviews. Each review repeats the topic in body text and a
+fenced example. Queries include 12 headings, six partial or reordered clues
+and four absent cases. Expected filenames are independent of result order.
+For a baseline run use the same script with the 0.2 interpreter.
+
+| Mode | First | Within three | MRR | Correct heading, line and excerpt | Absent with hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.2 literal | 4/18 | 14/18 | 0.500 | Not available | 0/4 |
+| 0.3 combined | 18/18 | 18/18 | 1.000 | 18/18 | 0/4 |
+| 0.3 heading | 18/18 | 18/18 | 1.000 | 18/18 | 0/4 |
+
+The older order often preferred a review and missed four nonconsecutive
+clues. The new modes favor the labelled structure by design. This small
+controlled sample tests heading preference, not general relevance, PDF
+layout quality or semantic understanding. Original 0.2 evaluation datasets
+are unchanged. The original name results stayed at 37/40 first and 40/40
+within three. Independent name results stayed at 28/29 and 29/29. All eight
+literal result sets and 13 source and excerpt checks still passed.
+
+### Metadata and broad retrieval
+
+Run `python benchmarks/retrieval.py 1000` and repeat with `10000` under each
+installation. Timings in ms exclude fixture generation. The selective query
+has one result. Updates are single measurements and search uses 20 samples.
+
+| Files | Version | Initial | Unchanged | 1% edited | Search median / p95 | DB bytes |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.2 | 83.31 | 44.99 | 37.45 | 1.293 / 2.747 | 524288 |
+| 1,000 | 0.3 | 86.34 | 36.88 | 51.80 | 1.834 / 3.883 | 532480 |
+| 10,000 | 0.2 | 488.15 | 344.96 | 339.83 | 7.128 / 9.355 | 4947968 |
+| 10,000 | 0.3 | 592.68 | 398.02 | 411.48 | 7.675 / 9.533 | 4956160 |
+
+`python benchmarks/workloads.py` uses the 20-run method above. Each cell
+is median / p95 ms. These are the existing name and literal query paths.
+
+| Matches | 0.2 | 0.3 |
+| --- | ---: | ---: |
+| 0 names | 1.331 / 2.214 | 1.430 / 1.795 |
+| 1 name | 2.244 / 3.902 | 2.100 / 2.682 |
+| 100 names | 13.300 / 14.900 | 13.037 / 13.629 |
+| 3,000 names | 436.513 / 600.265 | 349.162 / 422.361 |
+| 3,000 text sources | 811.056 / 921.158 | 712.944 / 971.552 |
+| 100 hard links | 22.694 / 23.336 | 22.127 / 23.608 |
+
+An earlier development run measured 694 ms for 3,000 names and 960 ms for
+3,000 text hits. To reduce run-order bias, use
+`python benchmarks/compare.py --old-python /path/to/0.2/bin/python`.
+Eight alternating trials per installation on a shared synthetic schema 1
+index gave 348.679 versus 360.181 ms for names and 674.690 versus 674.619
+ms for text. There is no consistent broad-query speedup. Source checks still
+scale with matches and 3,000 independent sources still require 3,000 hashes.
+The 100 hard links needed one digest. Broad 0.3 DB size was 5,976,064 bytes.
+Parent peak RSS was 60,724 KiB and maximum child RSS was 49,116 KiB.
+
+### Polling
+
+Run `python benchmarks/synchronization.py 1000` and repeat with `10000`.
+Three idle metadata samples each followed by a one-second wait estimate
+process CPU time divided by wall time (one logical core). The foreground
+default waits five seconds. Bulk timing includes a 500 ms stability delay,
+two samples and transactional refresh after renaming 10% of files. It
+excludes the file operations themselves. There was no watcher in 0.2.
+
+| Files | CPU at 1 s | Rename sync ms | Before → after bytes | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 3.04% | 628.93 | 430080 → 450560 | 30036 |
+| 10,000 | 21.96% | 1898.39 | 4108288 → 4468736 | 49572 |
+
+For the 18 positive academic queries the final combined and heading search
+medians were 3.236 ms and 3.279 ms. The 0.2 literal median was 1.761 ms.
+The literal path did less work and missed four queries.
+
+A separate default-interval check retained one initial 10,000-file snapshot
+and compared three more after five-second waits. It used 0.696 CPU seconds
+over 15.701 wall seconds (4.43% of one logical core). These short idle tests
+exclude startup, periodic writes and extraction. For large trees consider
+longer polling intervals.
+
+## Focused 0.3 engineering audit
+
+The comparison below uses the uncommitted 134-test 0.3 snapshot as the
+baseline, installed separately before edits. The earlier 0.2 comparison
+and development figures above are historical. Same i3-7100U Linux laptop,
+7.6 GiB RAM, tmpfs, Python 3.14.10, optional pypdf 6.21.4. Other local
+activity and concurrent test jobs affected timings. No personal corpus was
+used. Run the same benchmark scripts with either environment's interpreter.
+
+### Held-out retrieval and PDF evidence
+
+Use `python benchmarks/heldout.py` for 53 labelled Markdown documents, 100
+positive queries and 12 deliberately absent queries. This collection was
+written separately after ranking changes. It was not used for tuning. The
+original 18-query set remains the development set. Relevant sets include
+ties. P@3 divides the number of relevant documents in the first three by
+three, even for short result lists. Only 110 relevant query/document pairs
+exist, so the maximum mean P@3 here is 110/300.
+
+| Mode | First (P@1) | Top three | MRR | P@3 | False-positive absent queries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Heading | 100/100 | 100/100 | 1.000 | 0.367 | 0/12 |
+| Combined | 99/100 | 100/100 | 0.995 | 0.367 | 0/12 |
+
+Both versions had the same results. All 110 relevant returned hits in each
+mode had the expected line, hierarchy and excerpt. For “SQL join algorithms”
+an unrelated exact filename came before the intended heading. The set is
+heading-heavy and manually labelled by the developer. It cannot establish
+general relevance on real libraries. Source checks here cover relevant hits,
+not every possible extra result.
+
+`python benchmarks/pdf_layout.py` creates two 20-page PDFs. Each has eight
+labelled headings and twelve distractor pages. A true positive requires
+both the correct page and exact heading text. Without bookmarks the old
+reader returned zero candidates (recall 0, precision undefined). The new
+reader had 6 TP, 0 FP, 2 FN, precision 1.00 and recall 0.75. It missed the
+unbolded “Data Compression” and small “Compiler Construction”. With matching
+bookmarks both readers had 8 TP, 0 FP, 0 FN. These are synthetic single-column
+Latin-font examples. They do not validate arbitrary layout, script or font
+encodings.
+
+### Broad queries
+
+`python benchmarks/broad.py` creates 3,000 distinct text files. Each row is
+20 queries, median / nearest-rank p95 in milliseconds. Limits bound the
+returned list. The operation includes exact counts, global selection and
+live source validation, excluding CLI startup. The harness compares each
+limited list to the prefix of the full order. It does not measure streaming
+time to the first byte.
+
+| Engine | Limit | Before | After |
+| --- | ---: | ---: | ---: |
+| Filename | 10 | 408.38 / 780.93 | 274.24 / 467.16 |
+| Filename | 20 | 484.55 / 725.62 | 236.87 / 436.11 |
+| Filename | All | 511.70 / 947.58 | 214.59 / 276.46 |
+| Literal | 10 | 839.69 / 1097.40 | 469.36 / 618.85 |
+| Literal | 20 | 718.02 / 939.24 | 506.58 / 759.10 |
+| Literal | All | 784.84 / 1341.89 | 586.09 / 869.06 |
+| Combined | 10 | 1238.58 / 1793.19 | 793.36 / 1221.22 |
+| Combined | 20 | 1007.39 / 1297.06 | 764.43 / 872.13 |
+| Combined | All | 1129.65 / 1513.29 | 841.07 / 1511.14 |
+
+Peak RSS across all cases was 41,512 / 41,608 KiB. These process high-water
+marks include setup. Small limits can still take longer in a noisy sample.
+Eight alternating runs per version on a shared index with
+`python benchmarks/compare.py --old-python /path/to/baseline/python` gave
+469.992 / 348.413 ms for names and 903.153 / 666.630 ms for literal text.
+Different workload names, paths and system load affect comparisons.
+
+Run `python benchmarks/broad.py --profile` for cumulative timing. The baseline
+literal profile spent 0.612 s in 6,000 availability calls and 0.433 s in
+3,000 fingerprint calls out of 1.571 s. SQLite execute calls took 0.105 s.
+These instrumented times can overlap and are not production latency.
+The revised path avoids redundant Python objects during stat and POSIX
+canonicalization checks. Structural evidence is reused per validated
+document and format variant. Exact opening phrases bypass proximity queues.
+The same content verification and permission checks still apply to all
+hits. The cost of exact totals limits gains from top-k and pagination.
+
+### Foreground monitoring
+
+`python benchmarks/monitor.py 10000` also accepts 1000 and 25000.
+Each collection has that many nested files and one additional offline
+arrival. Each run confirms the arrival at startup, then measures 60 seconds
+of process CPU as a fraction of one logical core before any edits. The
+default registration interval is five seconds and periodic refresh is
+300 seconds, so idle samples exclude periodic work. Snapshot counts measure
+full tree samples started, not individual system calls. Resident memory is
+sampled at the end of idle. Peak RSS includes fixture setup and all edits.
+
+| Nested files | Idle CPU before → after | Samples | Idle RSS KiB | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.6575% → 0.0312% | 11 → 0 | 35832 → 35508 | 36716 → 36592 |
+| 10,000 | 7.7232% → 0.0312% | 11 → 0 | 66104 → 46016 | 70008 → 59484 |
+| 25,000 | 14.1151% → 0.0306% | 10 → 0 | 101416 → 48456 | 122244 → 95500 |
+
+The new runs used Linux inotify. The target was below 1% of one core
+at 10,000 files. These runs used a shallow tree with very few watched
+directories. They do not predict native performance on deep trees or the
+cost of polling remote filesystems.
+
+One observation per operation, seconds from initiating the action through
+the synchronization callback, including the stability delay and commit.
+
+| Files | Startup before → after | One edit | 50 rewrites | Bulk | Move folder |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.634 → 0.632 | 1.037 → 0.587 | 5.759 → 0.587 | 5.637 → 0.951 | 5.627 → 0.937 |
+| 10,000 | 2.041 → 1.492 | 6.493 → 0.580 | 7.116 → 0.591 | 7.159 → 1.705 | 7.233 → 1.824 |
+| 25,000 | 3.146 → 4.078 | 8.525 → 0.579 | 8.388 → 0.580 | 8.623 → 5.171 | 10.075 → 4.367 |
+
+Bulk creates 100 files and renames 100 others. A preliminary notification
+implementation took 12.926 s for the 10,000-file bulk case because it began
+scanning while names were changing and applied storage retry delays.
+Short coalescing, stability retries and isolated write reconciliation
+reduced that cost. The larger startup took longer in this run. Full
+refreshes still walk every registered tree. A silent-event test exercised
+periodic recovery and synthetic inotify records exercised overflow handling.
+Neither test measures a physical disconnect or kernel queue exhaustion.

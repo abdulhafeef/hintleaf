@@ -1,9 +1,9 @@
-# Hintleaf 0.2 architecture
+# Hintleaf 0.3 architecture
 
 The CLI owns arguments, presentation, exit codes and Ctrl+C. It calls the same
 engine functions a desktop worker can use. Direct queries pass scanner records
 to search. Persistent queries stream SQLite candidates through the same ranker.
-Only explicit index operations write to the database.
+Index and history management and the foreground watcher can write to the database.
 
 ## Components
 
@@ -18,9 +18,16 @@ Only explicit index operations write to the database.
 | search.py | Token offsets, metadata ranking and bounded retrieval |
 | index_cli.py | Index command arguments and summaries |
 | storage/database.py | Platform paths, schema, transactions and FTS5 detection |
-| storage/indexer.py | Manual reconciliation, pruning and indexed name search |
+| storage/indexer.py | Full reconciliation, isolated edits, pruning and indexed name search |
 | storage/sources.py | Restore FileInfo records and check access and root identity |
 | storage/content.py | Content version reuse, FTS5 queries and original excerpts |
+| storage/ranked.py | FTS candidate grouping, section context, proximity and evidence ranking |
+| extraction/structure.py | Markdown and text blocks, outline and style evidence |
+| sync.py | Stable snapshot checks, native and polling synchronization, retries |
+| notifications.py | Bounded Linux inotify invalidation and local filesystem selection |
+| extraction/typography.py | Conservative PDF heading evidence inside the existing worker |
+| storage/history.py | Optional retention, reconciliation and live availability checks |
+| storage/trash.py | Targeted FreeDesktop metadata and payload identity checks |
 | extraction/models.py | Document, passage and resource limits |
 | extraction/readers.py | Text, PDF and Word readers |
 | extraction/worker.py | Isolated container parsing |
@@ -100,10 +107,11 @@ streaming or batched storage. Single-threaded reads keep disk pressure low.
 
 ## Persistent retrieval
 
-SQLite schema version 1 uses an application identifier, foreign keys and
+SQLite schema version 2 uses an application identifier, foreign keys and
 per-operation connections. The relationships are
 
 ```text
+roots 1 ── optional tracking ── many history
 roots 1 ── many membership many ── 1 files
 files many ── 0 or 1 documents
 documents 1 ── many passages
