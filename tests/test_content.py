@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -129,6 +131,25 @@ def test_fts_missing(folder, monkeypatch):
     assert indexed_search("something").total == 0
 
 
+def test_cli_across_processes(folder):
+    def run(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "hintleaf", *args],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    a = folder / "cloud.md"
+    a.write_text("Heading\nMachine Learning ಕನ್ನಡ")
+    run("index", "add", folder, "--content")
+    assert "Machine Learning" in run("search", "ಕನ್ನಡ", "--content").stdout
+    a.write_text("replacement")
+    assert "Machine Learning" not in run("search", "ಕನ್ನಡ", "--content").stdout
+    run("index", "refresh")
+    assert "replacement" in run("search", "replacement", "--content").stdout
+
+
 def test_identical_hard_link_is_not_authorization(folder, tmp_path):
     restricted = tmp_path / "metadata"
     restricted.mkdir()
@@ -193,3 +214,19 @@ def test_rebuild_reapplies_limits(folder):
     assert not content_search("word").hits
     refresh()
     assert content_search("word").total == 1
+
+
+def test_shared_status(folder, capsys):
+    from hintleaf.cli import main
+
+    for name in ["one", "two"]:
+        (folder / f"{name}.txt").write_text("word")
+    assert main(["index", "add", str(folder), "--content"]) == 0
+    assert main(["index", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "SQLite FTS5: available" in out
+    assert "Shared content versions: 1" in out
+    assert main(["search", "word", "--content", "--limit", "1"]) == 0
+    assert "Matches: 2 | Displayed: 1" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["search", "word", "--root", str(folder), "--content"])

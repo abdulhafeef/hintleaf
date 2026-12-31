@@ -3,6 +3,7 @@ from threading import Event
 
 import pytest
 
+from hintleaf.cli import main
 from hintleaf.core.models import FileInfo
 from hintleaf.search import search, tokens
 
@@ -84,3 +85,40 @@ def test_cancel():
     event = Event()
     event.set()
     assert search(records("x"), "x", cancel=event).cancelled
+
+
+def test_direct(tmp_path, capsys):
+    for name in (
+        "notes.pdf",
+        "other notes.PDF",
+        "notes.md",
+        ".notes.pdf",
+        "ignore notes.pdf",
+    ):
+        (tmp_path / name).touch()
+    roots = ["--root", str(tmp_path)] * 2
+    assert (
+        main(
+            [
+                "search",
+                "notes",
+                *roots,
+                "--ext",
+                "pdf",
+                "--exclude",
+                "ignore*",
+                "--limit",
+                "1",
+                "--explain",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "Exact stem" in out and "Matches: 2 | Displayed: 1" in out
+    assert main(["search", "absent-xyz", *roots]) == 0
+    assert "Matches: 0" in capsys.readouterr().out
+    assert main(["search", "notes", "--root", str(tmp_path / "missing")]) == 1
+    for args in [["  "], ["notes", "--limit", "0"]]:
+        with pytest.raises(SystemExit):
+            main(["search", *args, *roots])

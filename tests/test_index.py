@@ -6,6 +6,7 @@ from threading import Event
 
 import pytest
 
+from hintleaf.cli import main
 from hintleaf.core.models import ScanError
 from hintleaf.core.scanner import scan
 from hintleaf.search import search
@@ -27,6 +28,12 @@ def test_location(tmp_path, index_path, monkeypatch):
         monkeypatch.delenv("HINTLEAF_INDEX")
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         assert location() == tmp_path / "hintleaf/index.sqlite3"
+
+
+def test_missing(folder, index_path):
+    assert main(["search", "notes"]) == 1
+    assert main(["scan", str(folder)]) == 0
+    assert not index_path.exists()
 
 
 def test_refresh(folder, index_path):
@@ -148,6 +155,36 @@ def test_lock_and_write_failure(folder, monkeypatch):
     assert stored() == first
 
 
+@pytest.mark.parametrize("data", [b"broken database", b""])
+def test_corrupt(folder, index_path, data):
+    index_path.parent.mkdir()
+    index_path.write_bytes(data)
+    index_path.chmod(0o600)
+    assert main(["index", "add", str(folder)]) == 1
+    assert main(["index", "clear", "--yes"]) == 1
+    assert index_path.read_bytes() == data
+
+
+def test_cli_persistence(folder):
+    def run(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "hintleaf", *args], capture_output=True, text=True
+        )
+
+    (folder / "Cloud.PDF").touch()
+    assert run("index", "add", folder).returncode == 0
+    assert "Cloud.PDF" in run("search", "cloud", "--ext", "pdf").stdout
+    for action in ("refresh", "list", "status", "rebuild"):
+        assert "Files: 1" in run("index", action).stdout
+    assert run("index", "clear").returncode == 1
+    assert stored()
+    assert run("index", "remove", folder).returncode == 0
+    assert not stored()
+    refresh(folder)
+    assert run("index", "clear", "--yes").returncode == 0
+    assert not stored() and (folder / "Cloud.PDF").exists()
+
+
 def test_killed_writer(folder):
     (folder / "keep.md").write_text("original")
     refresh(folder)
@@ -203,3 +240,11 @@ def test_indexed_search_does_not_rescan(folder, monkeypatch):
         "unseen",
     ):
         assert indexed_search(query) == search(files, query)
+
+
+def test_explicit_existing_folder(folder, index_path):
+    missing = folder / "unavailable"
+    assert main(["index", "add", str(missing)]) == 1
+    assert not index_path.exists()
+    assert main(["index", "add", str(folder), "--max-size", "0"]) == 1
+    assert not index_path.exists()

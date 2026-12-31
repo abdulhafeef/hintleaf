@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from hintleaf.cli import main
 from hintleaf.storage import content, indexer
 from hintleaf.storage.content import content_search
 from hintleaf.storage.database import database, location
@@ -205,3 +206,18 @@ def test_unreadable_copy_and_failed_write(folder, monkeypatch):
     refresh()
     assert not snapshot()["terms"]
     assert snapshot()["files"][0][-1] == "Read failed"
+
+
+def test_nonpersistent_commands_and_unsafe_links(folder, index_path):
+    (folder / "doc.txt").touch()
+    assert main(["search", "doc", "--root", str(folder)]) == 0
+    assert not index_path.exists()
+    refresh(folder)
+    sidecar = index_path.with_name(index_path.name + "-journal")
+    try:
+        sidecar.symlink_to(folder / "doc.txt")
+    except OSError as exc:
+        pytest.skip(str(exc))
+    with pytest.raises(ValueError, match="sidecars"):
+        refresh()
+    assert (folder / "doc.txt").stat().st_size == 0

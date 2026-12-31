@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hintleaf"
-version = "0.1.0"
-description = "Offline file discovery and duplicate reporting"
+version = "0.2.0"
+description = "Offline filename and document search"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
