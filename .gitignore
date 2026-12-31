@@ -10,3 +10,8 @@ build/
 dist/
 .env
 .DS_Store
+*.sqlite*
+*.db
+*.db-*
+*.tmp
+.coverage.*
