@@ -27,6 +27,8 @@ class Passage:
     paragraph: int | None = None
     section: str | None = None
     status: str = "ok"
+    level: int | None = None
+    heading: str | None = None
 
 
 @dataclass

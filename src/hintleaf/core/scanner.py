@@ -2,12 +2,40 @@
 
 import os
 import stat
-from collections.abc import Iterable
+import sys
+from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 from threading import Event
 
 from .models import FileInfo, ScanError, ScanResult
+
+
+def trash_home() -> Path:
+    return _home_bin(os.getenv("XDG_DATA_HOME", ""), os.getenv("HOME", ""))
+
+
+@lru_cache(maxsize=1)
+def _home_bin(xdg: str, home: str) -> Path:
+    data = Path(xdg)
+    return (
+        data
+        if data.is_absolute()
+        else (Path(home) if home else Path.home()) / ".local/share"
+    ) / "Trash"
+
+
+def trash_path(path: Path) -> bool:
+    if sys.platform.startswith("linux"):
+        if "Trash" not in str(path):
+            return False
+        return path.is_relative_to(trash_home()) or any(
+            part == ".Trash" or part.startswith(".Trash-") for part in path.parts
+        )
+    return any(
+        part.casefold() in {".trash", ".trashes", "$recycle.bin"} for part in path.parts
+    )
 
 
 def _hidden(path: Path, info: os.stat_result) -> bool:
@@ -30,6 +58,7 @@ def scan(
     exclude: Iterable[str] = (),
     extensions: Iterable[str] = (),
     cancel: Event | None = None,
+    on_directory: Callable[[Path, int], None] | None = None,
 ) -> ScanResult:
     """Collect regular file metadata without opening file contents."""
     result = ScanResult()
@@ -41,6 +70,8 @@ def scan(
         if root == "":
             raise ValueError("Directory cannot be empty")
         pending.append(Path(root).absolute())
+    trash = trash_home() if sys.platform.startswith("linux") else None
+    selected = set(pending)
     seen: set[tuple[int, int] | str] = set()
 
     def excluded(path: Path, info: os.stat_result) -> bool:
@@ -76,11 +107,18 @@ def scan(
             if _link(info):
                 result.skipped_links += 1
                 continue
+            initial = directory in selected
             if ".." in directory.parts:
                 directory = directory.resolve(strict=True)
             if not stat.S_ISDIR(info.st_mode):
                 raise NotADirectoryError("Expected a directory")
-            if excluded(directory, info):
+            if (
+                excluded(directory, info)
+                or directory == trash
+                or (initial and trash_path(directory.resolve(strict=True)))
+                or directory.name.casefold() in {".trash", ".trashes", "$recycle.bin"}
+                or directory.name.startswith(".Trash-")
+            ):
                 result.skipped_directories += 1
                 continue
             key = (
@@ -90,6 +128,8 @@ def scan(
                 result.repeated_directories += 1
                 continue
 
+            if on_directory:
+                on_directory(directory, info.st_dev)
             with os.scandir(directory) as entries:
                 seen.add(key)
                 result.directories += 1

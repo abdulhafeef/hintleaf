@@ -7,9 +7,11 @@ from pathlib import Path
 from threading import Event
 from time import time_ns
 
+from ..core.models import FileInfo
 from ..core.scanner import scan
 from ..extraction.models import DEFAULT_LIMITS, Limits
 from ..search import Results, normalize, query_terms, search
+from . import history
 from .content import index_documents
 from .database import database, location
 from .sources import check_cancel, identity, permitted, record
@@ -104,15 +106,20 @@ def _check_storage(parents: set[tuple[Path, int]], stop: Event) -> None:
             )
 
 
+TEMPORARY = ("*.tmp", "*.part", "*.crdownload", "*.download", "~$*", "*~")
+
+
 def _refresh_root(
     db: sqlite3.Connection, root: Path, content: bool, stop: Event
 ) -> None:
     key = identity(root.lstat())
     name = str(root)
-    previous = db.execute("SELECT identity FROM roots WHERE root=?", (name,)).fetchone()
+    previous = db.execute(
+        "SELECT identity,updated FROM roots WHERE root=?", (name,)
+    ).fetchone()
     if root.resolve(strict=True) != root or (previous and previous[0] != key):
         raise OSError(f"Root changed or redirected: {root}. Check the mount.")
-    result = scan([root], include_hidden=False, cancel=stop)
+    result = scan([root], exclude=TEMPORARY, include_hidden=False, cancel=stop)
     check_cancel(stop)
     if result.errors or not result.directories:
         reason = result.errors[0].message if result.errors else "Hidden or linked root"
@@ -154,6 +161,8 @@ def _refresh_root(
             db.execute("INSERT INTO membership VALUES(?,?)", (name, path))
     if identity(root.lstat()) != key:
         raise OSError("Root changed during indexing")
+    if previous and old:
+        history.remember(db, name, old, previous["updated"])
     db.executemany(
         "DELETE FROM membership WHERE root=? AND path=?", ((name, p) for p in old)
     )
@@ -166,6 +175,7 @@ def refresh(
     cancel: Event | None = None,
     content: bool = False,
     limits: Limits = DEFAULT_LIMITS,
+    expected: dict[str, FileInfo] | None = None,
 ) -> None:
     if rebuild and root is not None:
         raise ValueError("Rebuild operates on all registered folders")
@@ -190,13 +200,64 @@ def refresh(
             volumes.update(_nested_storage(db, folder, stop))
         _check_storage(volumes, stop)
         if rebuild:
-            db.execute("DELETE FROM files")
+            db.execute("UPDATE files SET document=NULL,error=NULL")
             db.execute("DELETE FROM documents")
         for folder, enabled in selected.items():
             check_cancel(stop)
             _refresh_root(db, folder, enabled, stop)
+        if expected is not None:
+            rows = db.execute("""SELECT * FROM files WHERE EXISTS
+                (SELECT 1 FROM membership WHERE membership.path=files.path)""")
+            if {str(f.path): f for f in map(record, rows)} != expected:
+                raise BlockingIOError("Sources changed since polling")
         if any(selected.values()):
             index_documents(db, stop, limits, root)
         _prune(db)
+        history.reconcile(db)
+        if expected is not None:
+            for file in expected.values():
+                check_cancel(stop)
+                if not file.matches(file.path.lstat()):
+                    raise BlockingIOError("Source changed while synchronizing")
         _check_storage(volumes, stop)
+        check_cancel(stop)
+
+
+def edit_sample(db: sqlite3.Connection, path: Path) -> FileInfo | None:
+    """Only an extant, unaliased file in a registered root can take the shortcut."""
+    row = db.execute("SELECT identity FROM files WHERE path=?", (str(path),)).fetchone()
+    if not row or not row["identity"]:
+        return None
+    info = path.lstat()
+    if info.st_nlink != 1 or identity(info) != row["identity"]:
+        return None
+    file = FileInfo.from_stat(path, info)
+    return file if permitted(db, file) else None
+
+
+def refresh_edit(sample: FileInfo, stop: Event) -> None:
+    """Reconcile one in-place write without changing root membership or history."""
+    path = sample.path
+    with database(location(), write=True) as db:
+        check_cancel(stop)
+        if edit_sample(db, path) != sample:
+            raise BlockingIOError("Edit did not stabilize")
+        old = db.execute(
+            "SELECT document FROM files WHERE path=?", (str(path),)
+        ).fetchone()[0]
+        db.execute(
+            """UPDATE files SET size=?,mtime=?,ctime=?,document=NULL,error=NULL
+                   WHERE path=?""",
+            (sample.size, sample.mtime_ns, sample.ctime_ns, str(path)),
+        )
+        if permitted(db, sample, content=True):
+            index_documents(db, stop, DEFAULT_LIMITS, None, only=path)
+        if old is not None:
+            db.execute(
+                """DELETE FROM documents WHERE id=? AND NOT EXISTS
+                         (SELECT 1 FROM files WHERE document=?)""",
+                (old, old),
+            )
+        if edit_sample(db, path) != sample:
+            raise BlockingIOError("Edit changed during indexing")
         check_cancel(stop)

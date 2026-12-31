@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+import sys
 from collections import deque
 from collections.abc import Iterable, Iterator
 from itertools import groupby
@@ -15,6 +16,8 @@ from ..extraction.models import Document, Limits
 from ..search import Hit, Results, query_terms, tokens, words
 from .database import database, has_fts, location
 from .sources import available, check_cancel, permitted, record
+
+_RECHECK_CONTENT = sys.platform == "win32"
 
 
 def _require_fts(db: sqlite3.Connection) -> None:
@@ -32,9 +35,19 @@ def _store(db: sqlite3.Connection, digest: str, version: str, doc: Document) -> 
     assert key is not None
     for part in doc.passages:
         row = db.execute(
-            """INSERT INTO passages(document,page,paragraph,section,status,text)
-            VALUES(?,?,?,?,?,?)""",
-            (key, part.page, part.paragraph, part.section, part.status, part.text),
+            """INSERT INTO passages
+            (document,page,paragraph,section,status,text,level,heading)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (
+                key,
+                part.page,
+                part.paragraph,
+                part.section,
+                part.status,
+                part.text,
+                part.level,
+                part.heading,
+            ),
         )
         if part.text:
             db.execute(
@@ -59,7 +72,7 @@ def _document(
     if len(data) != file.size or not available(file):
         return None, "Changed while reading"
     digest = hashlib.sha256(data).hexdigest()
-    version = f"{kind}-1"
+    version = {"text": "text-1", "pdf": "pdf-3", "docx": "docx-2"}[kind]
     cached = db.execute(
         "SELECT id FROM documents WHERE digest=? AND extractor=?", (digest, version)
     ).fetchone()
@@ -80,7 +93,12 @@ def _document(
 
 
 def index_documents(
-    db: sqlite3.Connection, stop: Event, limits: Limits, root: Path | None
+    db: sqlite3.Connection,
+    stop: Event,
+    limits: Limits,
+    root: Path | None,
+    *,
+    only: Path | None = None,
 ) -> None:
     _require_fts(db)
     # Tokens have already been case-folded. ASCII treats non-ASCII marks as
@@ -89,13 +107,21 @@ def index_documents(
                fts5(body,tokenize="ascii tokenchars '+#'")""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS drop_terms AFTER DELETE ON passages
                BEGIN DELETE FROM terms WHERE rowid=OLD.id; END""")
+    # Refresh eligible legacy containers once. Keep their old text on failure.
     name = str(root) if root else None
-    rows = db.execute(
-        """SELECT * FROM files WHERE document IS NULL AND EXISTS
+    # Windows path ctime can be creation time. Recheck the digest even
+    # when size and mtime match, reusing extracted passages on a cache hit.
+    sql = """SELECT * FROM files WHERE (? OR document IS NULL OR document IN
+        (SELECT id FROM documents WHERE extractor IN ('pdf-1','pdf-2','docx-1')))
+        AND EXISTS
         (SELECT 1 FROM membership JOIN roots USING(root)
-         WHERE membership.path=files.path AND content=1 AND (? IS NULL OR root=?))""",
-        (name, name),
-    )
+         WHERE membership.path=files.path AND content=1 AND (? IS NULL OR root=?))"""
+    if only is None:
+        rows = db.execute(sql, (_RECHECK_CONTENT, name, name))
+    else:
+        rows = db.execute(
+            sql + " AND files.path=?", (_RECHECK_CONTENT, name, name, str(only))
+        )
     for row in rows:
         check_cancel(stop)
         file = record(row)
@@ -105,7 +131,7 @@ def index_documents(
         key, error = _document(db, file, kind, limits, stop)
         db.execute(
             "UPDATE files SET document=?,error=? WHERE path=?",
-            (key, error, row["path"]),
+            (key or row["document"], error, row["path"]),
         )
 
 
@@ -117,18 +143,22 @@ def excerpt(text: str, terms: tuple[str, ...]) -> str:
         if token != terms[-1] or tuple(t for t, _ in recent) != terms:
             continue
         first = recent[0][1]
-        left = max(0, first - 85)
-        right = min(len(text), end + 85)
-        while left and left < first and not text[left - 1].isspace():
-            left += 1
-        while right < len(text) and right > end and not text[right].isspace():
-            right -= 1
-        return (
-            ("…" if left else "")
-            + text[left:right].strip()
-            + ("…" if right < len(text) else "")
-        )
+        return context(text, first, end)
     return ""
+
+
+def context(text: str, first: int, end: int) -> str:
+    left = max(0, first - 85)
+    right = min(len(text), end + 85)
+    while left and left < first and not text[left - 1].isspace():
+        left += 1
+    while right < len(text) and right > end and not text[right].isspace():
+        right -= 1
+    return (
+        ("…" if left else "")
+        + text[left:right].strip()
+        + ("…" if right < len(text) else "")
+    )
 
 
 def _matches(db: sqlite3.Connection, phrase: str) -> Iterator[sqlite3.Row]:
@@ -240,5 +270,16 @@ def content_search(
                             "SELECT text FROM passages WHERE id=?", (part["id"],)
                         ).fetchone()[0]
                         snippets.append((_reference(part), excerpt(text, terms)))
-                result.hits.append(Hit(file, "Document phrase", 0, snippets, count))
+                result.hits.append(
+                    Hit(
+                        file,
+                        "Document phrase",
+                        0,
+                        snippets,
+                        count,
+                        page=selected[0]["page"],
+                        paragraph=selected[0]["paragraph"],
+                        match_type="phrase",
+                    )
+                )
     return result

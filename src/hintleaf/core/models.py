@@ -18,6 +18,16 @@ class FileInfo:
         identity = (info.st_dev, info.st_ino) if info.st_ino else None
         return cls(path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, identity)
 
+    def matches(self, info: os.stat_result) -> bool:
+        """Compare a live stat without allocating another path snapshot."""
+        key = (info.st_dev, info.st_ino) if info.st_ino else None
+        return (
+            self.identity == key
+            and self.size == info.st_size
+            and self.mtime_ns == info.st_mtime_ns
+            and self.ctime_ns == info.st_ctime_ns
+        )
+
     @property
     def name(self) -> str:
         return self.path.name

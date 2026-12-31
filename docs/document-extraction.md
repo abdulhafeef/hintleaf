@@ -21,7 +21,7 @@ Image detection checks direct image objects on pages without selectable text.
 Nested or inline images may be missed. Extracted order depends on the PDF's
 layout and fonts. No OCR, rendering or password recovery is attempted.
 
-The DOCX reader opens only the main UTF-8 WordprocessingML part, rejects
+The DOCX reader reads the main UTF-8 WordprocessingML and optional styles parts, rejects
 document type declarations and reads text runs, tabs and breaks. It does
 not fetch external relationships or run macros. Headers, footers, footnotes,
 text boxes, revisions, drawing order and complex tables lack dedicated support.
@@ -55,3 +55,37 @@ includes the match with about 85 characters of context on either side,
 trimmed toward whitespace to reduce broken combining sequences. This is
 a heuristic. There is no full Unicode grapheme segmentation or cross-page
 phrase joining.
+
+## Structure in 0.3
+
+TXT and Markdown share stored text. Ranked retrieval reconstructs blocks for
+the actual extension so identical bytes in different formats can have
+different headings. One-based source lines and blank lines delimit body
+paragraphs. Markdown recognizes ATX and single-line Setext headings and ignores
+heading syntax in backtick and tilde fences. This is a subset of Markdown,
+without full handling of nested lists, HTML or multiline Setext blocks.
+TXT treats only isolated short multiword uppercase lines without terminal
+sentence punctuation as heuristic headings. This misses scripts without case.
+Their text is still searchable.
+
+DOCX uses Title, Heading 1–9, style names and outline levels, with explicit
+paragraph levels taking priority. Unrecognized styles retain paragraph
+references. Inherited styles and core-property titles are not resolved.
+
+PDF uses the existing pypdf worker. A single bookmark matching the first
+nonempty page line supplies an explicit outline heading. On unbookmarked
+pages the reader also collects
+[visitor text](https://pypdf.readthedocs.io/en/stable/user/extract-text.html)
+for up to 60 fragments per page. It looks for a short page-opening line
+at least 1.25 times the modal body size, separated from at least three
+aligned body lines and supported by numbering or bold face. Numbering
+suggests depth. Repeated candidates, margins, captions, obvious equations,
+contents entries and uncertain transforms suppress inference.
+
+The result distinguishes `pdf outline heading` and `inferred pdf heading`.
+An inferred boundary can be wrong. The reader recognizes at most one
+heading per page and misses many multi-column, split-run and mid-page
+headings. Ordinary selectable text and physical page references remain.
+Incomplete extraction can omit inferred headings. Use `index refresh`
+with the documents extra to upgrade existing PDF versions to `pdf-3`.
+No new parser or licensing requirement is introduced.

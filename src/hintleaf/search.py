@@ -49,6 +49,15 @@ class Hit:
     rank: int
     excerpts: list[tuple[str, str]] = field(default_factory=list)
     matching_parts: int = 0
+    hierarchy: tuple[str, ...] = ()
+    line: int | None = None
+    relative: str | None = None
+    availability: str = "available"
+    proximity: int = 0
+    relevance: float = 0.0
+    page: int | None = None
+    paragraph: int | None = None
+    match_type: str = "metadata"
 
 
 @dataclass(slots=True)
@@ -57,6 +66,7 @@ class Results:
     total: int = 0
     unavailable: int = 0
     cancelled: bool = False
+    notes: list[str] = field(default_factory=list)
 
 
 def _quality(term: str, candidates: tuple[str, ...]) -> int:
@@ -74,6 +84,8 @@ def _rank(
     literal: str,
     terms: tuple[str, ...],
     folder_tokens: Callable[[str], tuple[str, ...]],
+    repeats: dict[str, int],
+    filename_only: bool,
 ) -> Hit | None:
     if literal == normalize(file.name):
         return Hit(file, "Exact filename", 0)
@@ -82,6 +94,21 @@ def _rank(
     name = tokens(file.name)
     if f" {' '.join(terms)} " in f" {' '.join(name)} ":
         return Hit(file, "Exact phrase in filename", 2)
+    if repeats:
+
+        def covered(candidates: tuple[str, ...]) -> bool:
+            return all(
+                sum(bool(_quality(term, (word,))) for word in candidates) >= count
+                for term, count in repeats.items()
+            )
+
+        if not covered(name):
+            if filename_only:
+                return None
+            path_words = name + folder_tokens(str(file.parent))
+            if covered(path_words) and all(_quality(t, path_words) for t in terms):
+                return Hit(file, "Matching path component", 8)
+            return None
     scores = [_quality(term, name) for term in terms]
     if min(scores) == 3:
         return Hit(file, "Exact filename tokens", 3)
@@ -106,12 +133,14 @@ def search(
     limit: int = 20,
     extensions: Iterable[str] = (),
     cancel: Event | None = None,
+    filename_only: bool = False,
     available: Callable[[FileInfo], bool] | None = None,
 ) -> Results:
     if limit < 1:
         raise ValueError("Limit must be positive")
     terms = query_terms(query)
     literal = normalize(query.strip())
+    repeats = {t: terms.count(t) for t in set(terms) if terms.count(t) > 1}
     suffixes = {ext.lstrip(".").casefold() for ext in extensions}
     folder_tokens = lru_cache(maxsize=256)(tokens)
     result = Results()
@@ -123,8 +152,8 @@ def search(
                 break
             if suffixes and file.extension[1:].casefold() not in suffixes:
                 continue
-            hit = _rank(file, literal, terms, folder_tokens)
-            if hit is None:
+            hit = _rank(file, literal, terms, folder_tokens, repeats, filename_only)
+            if hit is None or (filename_only and hit.rank >= 7):
                 continue
             if available and not available(file):
                 result.unavailable += 1

@@ -230,3 +230,25 @@ def test_shared_status(folder, capsys):
     assert "Matches: 2 | Displayed: 1" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         main(["search", "word", "--root", str(folder), "--content"])
+
+
+def test_refresh_with_indistinguishable_path_metadata(folder, monkeypatch):
+    path = (folder / "copy.txt").resolve()
+    path.write_text("first")
+    refresh(folder, content=True)
+    path.write_text("other")
+    # Simulate a filesystem returning identical timestamps for both writes.
+    info = path.stat()
+    with database(location(), write=True) as db:
+        db.execute(
+            "UPDATE files SET mtime=?, ctime=? WHERE path=?",
+            (info.st_mtime_ns, info.st_ctime_ns, str(path)),
+        )
+    monkeypatch.setattr(content, "_RECHECK_CONTENT", True)
+    assert content_search("first").total == 0
+    refresh()
+    assert content_search("other").hits[0].file.path == path
+    assert counts() == (1, 1, 1)
+    monkeypatch.setattr(content, "extract", lambda *_: pytest.fail("cache miss"))
+    refresh()
+    assert content_search("other").total == 1
