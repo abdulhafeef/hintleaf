@@ -18,7 +18,7 @@ def run(*args):
 
 def test_help_version():
     assert "scan" in run("--help").stdout
-    assert run("--version").stdout.strip() == "hintleaf 0.2.0"
+    assert run("--version").stdout.strip() == "hintleaf 0.3.0"
 
 
 @pytest.mark.parametrize("args", [(), ("scan",), ("scan", "")])

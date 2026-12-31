@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 
@@ -70,9 +71,23 @@ def manage(args: argparse.Namespace, stop: Event) -> int:
     if args.action in ("clear", "remove"):
         print("Index records removed. Original files unchanged.")
     with database(location()) as db:
+        old = db.execute("PRAGMA user_version").fetchone()[0] == 1
+        if old:
+            print("Run index refresh to migrate v0.2 document structure.")
+        tracked = (
+            set() if old else {r[0] for r in db.execute("SELECT root FROM tracking")}
+        )
         for row in db.execute("SELECT * FROM roots ORDER BY root"):
             mode = "content" if row["content"] else "metadata"
             print(f"{row['root']!r} ({mode})")
+            if args.action == "status":
+                updated = datetime.fromtimestamp(row["updated"] / 1e9)
+                print(
+                    "  Last full sync",
+                    updated,
+                    "History enabled",
+                    row["root"] in tracked,
+                )
         print("Files:", db.execute("SELECT count(*) FROM files").fetchone()[0])
         if args.action == "status":
             print("SQLite FTS5:", "available" if has_fts(db) else "unavailable")

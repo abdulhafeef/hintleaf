@@ -1,8 +1,10 @@
+import json
 from threading import Event, Thread
 
 import pytest
 
 from hintleaf import sync
+from hintleaf.cli import main
 from hintleaf.storage.database import database, location
 from hintleaf.storage.indexer import indexed_search, refresh
 from hintleaf.storage.ranked import ranked_search
@@ -105,6 +107,19 @@ def test_writer_snapshot_and_racing_change(folder):
     assert ranked_search("before").unavailable == 1
     once()
     assert ranked_search("after").total == 1
+
+
+def test_cli_watch_and_json(folder, capsys):
+    refresh(folder, content=True)
+    (folder / "notes.md").write_text("# ಕನ್ನಡ AI\nexample")
+    assert main(["watch", "--once", "--settle", ".01"]) == 0
+    capsys.readouterr()
+    assert main(["search", "ಕನ್ನಡ", "--scope", "combined", "--json"]) == 0
+    hit = json.loads(capsys.readouterr().out)["hits"][0]
+    assert hit["hierarchy"] == ["ಕನ್ನಡ AI"] and hit["availability"] == "available"
+    assert main(["search", "ಕನ್ನಡ", "--scope", "heading", "--highlight"]) == 0
+    assert "[ಕನ್ನಡ]" in capsys.readouterr().out
+    assert main(["watch", "--interval", "0"]) == 1
 
 
 def test_continuous_poll_detects_late_arrival_and_case_change(folder):
