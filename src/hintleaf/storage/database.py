@@ -71,6 +71,27 @@ def location() -> Path:
     return base / "hintleaf/index.sqlite3"
 
 
+def migrate(db: sqlite3.Connection) -> None:
+    """Run inside the caller's write transaction. Never use executescript here."""
+    db.execute("ALTER TABLE passages ADD COLUMN level INTEGER")
+    db.execute("ALTER TABLE passages ADD COLUMN heading TEXT")
+    db.execute("""CREATE TABLE tracking (
+        root TEXT PRIMARY KEY REFERENCES roots(root) ON DELETE CASCADE
+    ) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE history (
+        root TEXT REFERENCES tracking(root) ON DELETE CASCADE,
+        path TEXT NOT NULL, identity TEXT, size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL, seen INTEGER NOT NULL,
+        PRIMARY KEY(root,path)
+    ) WITHOUT ROWID""")
+    db.execute("PRAGMA user_version=2")
+
+
+def require_current(db: sqlite3.Connection) -> None:
+    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+        raise ValueError("Run hintleaf index refresh to upgrade this v0.2 index.")
+
+
 @contextmanager
 def database(
     path: Path, *, create: bool = False, write: bool = False
@@ -119,13 +140,14 @@ def database(
         if new:
             db.executescript(SCHEMA)
         db.execute("BEGIN IMMEDIATE" if mode == "rw" else "BEGIN")
-        if (
-            db.execute("PRAGMA application_id").fetchone()[0] != 1212961862
-            or db.execute("PRAGMA user_version").fetchone()[0] != 1
-        ):
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        app_id = db.execute("PRAGMA application_id").fetchone()[0]
+        if app_id != 1212961862 or version not in (1, 2):
             raise ValueError(
                 "Unknown or damaged index. Preserve it and choose a new HINTLEAF_INDEX."
             )
+        if version == 1 and mode == "rw":
+            migrate(db)
         yield db
         db.commit()
     finally:
