@@ -10,6 +10,7 @@ from time import time_ns
 from ..core.scanner import scan
 from ..extraction.models import DEFAULT_LIMITS, Limits
 from ..search import Results, normalize, query_terms, search
+from . import history
 from .content import index_documents
 from .database import database, location
 from .sources import check_cancel, identity, permitted, record
@@ -104,15 +105,20 @@ def _check_storage(parents: set[tuple[Path, int]], stop: Event) -> None:
             )
 
 
+TEMPORARY = ("*.tmp", "*.part", "*.crdownload", "*.download", "~$*", "*~")
+
+
 def _refresh_root(
     db: sqlite3.Connection, root: Path, content: bool, stop: Event
 ) -> None:
     key = identity(root.lstat())
     name = str(root)
-    previous = db.execute("SELECT identity FROM roots WHERE root=?", (name,)).fetchone()
+    previous = db.execute(
+        "SELECT identity,updated FROM roots WHERE root=?", (name,)
+    ).fetchone()
     if root.resolve(strict=True) != root or (previous and previous[0] != key):
         raise OSError(f"Root changed or redirected: {root}. Check the mount.")
-    result = scan([root], include_hidden=False, cancel=stop)
+    result = scan([root], exclude=TEMPORARY, include_hidden=False, cancel=stop)
     check_cancel(stop)
     if result.errors or not result.directories:
         reason = result.errors[0].message if result.errors else "Hidden or linked root"
@@ -154,6 +160,8 @@ def _refresh_root(
             db.execute("INSERT INTO membership VALUES(?,?)", (name, path))
     if identity(root.lstat()) != key:
         raise OSError("Root changed during indexing")
+    if previous and old:
+        history.remember(db, name, old, previous["updated"])
     db.executemany(
         "DELETE FROM membership WHERE root=? AND path=?", ((name, p) for p in old)
     )
@@ -190,13 +198,16 @@ def refresh(
             volumes.update(_nested_storage(db, folder, stop))
         _check_storage(volumes, stop)
         if rebuild:
-            db.execute("DELETE FROM files")
+            db.execute("UPDATE files SET document=NULL,error=NULL")
             db.execute("DELETE FROM documents")
         for folder, enabled in selected.items():
             check_cancel(stop)
             _refresh_root(db, folder, enabled, stop)
+
         if any(selected.values()):
             index_documents(db, stop, limits, root)
         _prune(db)
+        history.reconcile(db)
+
         _check_storage(volumes, stop)
         check_cancel(stop)

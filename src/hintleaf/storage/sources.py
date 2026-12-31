@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Event
 
 from ..core.models import FileInfo
+from ..core.scanner import trash_path
 
 
 def identity(info: os.stat_result) -> str | None:
@@ -47,7 +48,7 @@ def check_cancel(stop: Event) -> None:
 
 def permitted(db: sqlite3.Connection, file: FileInfo, *, content: bool = False) -> bool:
     """Check current membership and the registered root's filesystem identity."""
-    if not available(file):
+    if trash_path(file.path) or not available(file):
         return False
     for row in db.execute(
         """SELECT root,identity FROM membership JOIN roots USING(root)
