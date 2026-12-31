@@ -36,7 +36,12 @@ def parse(data: bytes, base: Path) -> tuple[Path, str]:
         raise ValueError("Invalid path")
     decoded = unquote(raw, errors="strict")
     original = Path(decoded)
-    if ".." in original.parts or "\x00" in decoded or str(original) != decoded:
+    if (
+        ".." in original.parts
+        or "\x00" in decoded
+        or original.drive
+        or original.as_posix() != decoded
+    ):
         raise ValueError("Unsafe original path")
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}", date):
         raise ValueError("Invalid date")

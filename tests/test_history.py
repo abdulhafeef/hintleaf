@@ -57,7 +57,10 @@ def test_move_restore_and_unavailable(folder, monkeypatch):
     assert history.entries()[0].state == "storage unavailable"
 
 
-@pytest.mark.parametrize("item", ["../a", "%2E%2E/b", "bad%xy", "a%00b", ""])
+@pytest.mark.parametrize(
+    "item",
+    ["../a", "%2E%2E/b", "bad%xy", "a%00b", "folder%2F%2Fa", "folder%2F.%2Fa", ""],
+)
 def test_bad_path(tmp_path, item):
     with pytest.raises(ValueError):
         trash.parse(
