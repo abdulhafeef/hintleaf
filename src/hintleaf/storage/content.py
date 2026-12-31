@@ -32,9 +32,19 @@ def _store(db: sqlite3.Connection, digest: str, version: str, doc: Document) -> 
     assert key is not None
     for part in doc.passages:
         row = db.execute(
-            """INSERT INTO passages(document,page,paragraph,section,status,text)
-            VALUES(?,?,?,?,?,?)""",
-            (key, part.page, part.paragraph, part.section, part.status, part.text),
+            """INSERT INTO passages
+            (document,page,paragraph,section,status,text,level,heading)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (
+                key,
+                part.page,
+                part.paragraph,
+                part.section,
+                part.status,
+                part.text,
+                part.level,
+                part.heading,
+            ),
         )
         if part.text:
             db.execute(
@@ -59,7 +69,7 @@ def _document(
     if len(data) != file.size or not available(file):
         return None, "Changed while reading"
     digest = hashlib.sha256(data).hexdigest()
-    version = f"{kind}-1"
+    version = {"text": "text-1", "pdf": "pdf-3", "docx": "docx-2"}[kind]
     cached = db.execute(
         "SELECT id FROM documents WHERE digest=? AND extractor=?", (digest, version)
     ).fetchone()
@@ -89,9 +99,12 @@ def index_documents(
                fts5(body,tokenize="ascii tokenchars '+#'")""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS drop_terms AFTER DELETE ON passages
                BEGIN DELETE FROM terms WHERE rowid=OLD.id; END""")
+    # Refresh eligible legacy containers once. Keep their old text on failure.
     name = str(root) if root else None
     rows = db.execute(
-        """SELECT * FROM files WHERE document IS NULL AND EXISTS
+        """SELECT * FROM files WHERE (document IS NULL OR document IN
+        (SELECT id FROM documents WHERE extractor IN ('pdf-1','pdf-2','docx-1')))
+        AND EXISTS
         (SELECT 1 FROM membership JOIN roots USING(root)
          WHERE membership.path=files.path AND content=1 AND (? IS NULL OR root=?))""",
         (name, name),
@@ -105,7 +118,7 @@ def index_documents(
         key, error = _document(db, file, kind, limits, stop)
         db.execute(
             "UPDATE files SET document=?,error=? WHERE path=?",
-            (key, error, row["path"]),
+            (key or row["document"], error, row["path"]),
         )
 
 
