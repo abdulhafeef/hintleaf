@@ -1,9 +1,11 @@
 import hashlib
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
+from hintleaf.core import identity
 from hintleaf.core.identity import CHUNK_SIZE, find_duplicates, fingerprint
 from hintleaf.core.scanner import scan
 
@@ -156,3 +158,27 @@ def test_first_copy_changes_while_hashing_second(tmp_path, monkeypatch):
     result = find_duplicates(files)
     assert not result.groups
     assert result.errors[0].operation == "verify"
+
+
+def test_windows_handle_change_time(tmp_path, monkeypatch):
+    path = tmp_path / "notes"
+    path.write_bytes(b"notes")
+    file = scan([tmp_path]).files[0]
+    info = path.stat()
+    handle = SimpleNamespace(
+        st_mode=info.st_mode,
+        st_dev=info.st_dev,
+        st_ino=info.st_ino,
+        st_size=file.size,
+        st_mtime_ns=file.mtime_ns,
+        st_birthtime_ns=file.ctime_ns,
+        st_ctime_ns=file.ctime_ns + 100,
+    )
+    monkeypatch.setattr(identity, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(identity, "os", SimpleNamespace(fstat=lambda fd: handle))
+    assert fingerprint(file) == hashlib.sha256(b"notes").hexdigest()
+    with pytest.raises(OSError, match="changed"), identity.checked_reader(file):
+        handle.st_ctime_ns += 100
+    handle.st_birthtime_ns += 1
+    with pytest.raises(OSError, match="changed"):
+        fingerprint(file)

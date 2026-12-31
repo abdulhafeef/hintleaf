@@ -3,10 +3,11 @@
 import hashlib
 import os
 import stat
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event
 from typing import BinaryIO
@@ -26,9 +27,16 @@ def checked_reader(file: FileInfo) -> Iterator[BinaryIO]:
     """Check the opened object as well as the path around every protected read."""
     _check(file, file.path.lstat())
     with file.path.open("rb") as stream:
-        _check(file, os.fstat(stream.fileno()))
+        opened = os.fstat(stream.fileno())
+        expected = file
+        # CPython on Windows can report creation time as path ctime and
+        # change time as handle ctime. Bind both reads to the same handle
+        # change time only after matching the original creation time.
+        if sys.platform == "win32" and file.ctime_ns == opened.st_birthtime_ns:
+            expected = replace(file, ctime_ns=opened.st_ctime_ns)
+        _check(expected, opened)
         yield stream
-        _check(file, os.fstat(stream.fileno()))
+        _check(expected, os.fstat(stream.fileno()))
     _check(file, file.path.lstat())
 
 
