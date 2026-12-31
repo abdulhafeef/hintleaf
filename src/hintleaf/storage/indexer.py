@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Event
 from time import time_ns
 
+from ..core.models import FileInfo
 from ..core.scanner import scan
 from ..extraction.models import DEFAULT_LIMITS, Limits
 from ..search import Results, normalize, query_terms, search
@@ -174,6 +175,7 @@ def refresh(
     cancel: Event | None = None,
     content: bool = False,
     limits: Limits = DEFAULT_LIMITS,
+    expected: dict[str, FileInfo] | None = None,
 ) -> None:
     if rebuild and root is not None:
         raise ValueError("Rebuild operates on all registered folders")
@@ -203,11 +205,19 @@ def refresh(
         for folder, enabled in selected.items():
             check_cancel(stop)
             _refresh_root(db, folder, enabled, stop)
-
+        if expected is not None:
+            rows = db.execute("""SELECT * FROM files WHERE EXISTS
+                (SELECT 1 FROM membership WHERE membership.path=files.path)""")
+            if {str(f.path): f for f in map(record, rows)} != expected:
+                raise BlockingIOError("Sources changed since polling")
         if any(selected.values()):
             index_documents(db, stop, limits, root)
         _prune(db)
         history.reconcile(db)
-
+        if expected is not None:
+            for file in expected.values():
+                check_cancel(stop)
+                if not file.matches(file.path.lstat()):
+                    raise BlockingIOError("Source changed while synchronizing")
         _check_storage(volumes, stop)
         check_cancel(stop)
