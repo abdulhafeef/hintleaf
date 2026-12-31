@@ -17,10 +17,7 @@ CHUNK_SIZE = 1024 * 1024
 
 
 def _check(file: FileInfo, current: os.stat_result) -> None:
-    if (
-        not stat.S_ISREG(current.st_mode)
-        or FileInfo.from_stat(file.path, current) != file
-    ):
+    if not stat.S_ISREG(current.st_mode) or not file.matches(current):
         raise OSError("File changed since scanning")
 
 

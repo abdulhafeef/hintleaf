@@ -25,11 +25,15 @@ def record(row: sqlite3.Row) -> FileInfo:
 def available(file: FileInfo) -> bool:
     """Reject redirected, missing or replaced paths before displaying a result."""
     try:
-        info = file.path.lstat()
+        info = os.lstat(file.path)
         return (
             stat.S_ISREG(info.st_mode)
-            and FileInfo.from_stat(file.path, info) == file
-            and file.path.resolve(strict=True) == file.path
+            and file.matches(info)
+            and (
+                os.path.realpath(file.path, strict=True) == str(file.path)
+                if os.name == "posix"
+                else file.path.resolve(strict=True) == file.path
+            )
             and os.access(file.path, os.R_OK)
         )
     except (OSError, RuntimeError):
@@ -50,12 +54,16 @@ def permitted(db: sqlite3.Connection, file: FileInfo, *, content: bool = False) 
         WHERE path=? AND content>=?""",
         (str(file.path), content),
     ):
-        root = Path(row["root"])
+        root = row["root"]
+        # On POSIX both paths are absolute and canonical. Include the separator
+        # so that e.g. /notes-old never inherits access from /notes.
+        inside = (
+            str(file.path).startswith(root.rstrip("/") + "/")
+            if os.name == "posix"
+            else file.path.is_relative_to(Path(root))
+        )
         try:
-            if (
-                file.path.is_relative_to(root)
-                and identity(root.lstat()) == row["identity"]
-            ):
+            if inside and identity(os.lstat(root)) == row["identity"]:
                 return True
         except OSError:
             continue

@@ -20,6 +20,19 @@ from .sources import check_cancel, permitted, record
 
 def _window(text: str, terms: tuple[str, ...]) -> tuple[bool, int, int, int] | None:
     """Find a phrase or tightest span covering all terms, including repeats."""
+    # Common case: a passage begins with the query. Avoid creating a counter
+    # and a deque per term for every short exact hit.
+    stream = words(text)
+    for i, expected in enumerate(terms):
+        item = next(stream, None)
+        if item is None:
+            return None
+        if item[0] != expected:
+            break
+        if i == 0:
+            first = item[1]
+    else:
+        return False, 0, first, item[2]
     recent = deque(maxlen=len(terms))
     positions = {t: deque(maxlen=n) for t, n in Counter(terms).items()}
     best = None
