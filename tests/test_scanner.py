@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from threading import Event
 
@@ -140,11 +141,18 @@ def test_deep_tree(tmp_path):
     # Remove bottom-up so pytest cleanup needn't recurse through this tree.
     path = tmp_path
     try:
-        for _ in range(1050):
+        # Darwin limits the byte length of the entire path (usually 1024).
+        depth = (
+            (960 - len(os.fsencode(tmp_path))) // 2
+            if sys.platform == "darwin"
+            else 1050
+        )
+        assert depth > 0
+        for _ in range(depth):
             child = path / "d"
             child.mkdir()
             path = child
-        assert scan([tmp_path]).directories == 1051
+        assert scan([tmp_path]).directories == depth + 1
     finally:
         while path != tmp_path:
             path.rmdir()
