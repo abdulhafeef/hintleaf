@@ -130,18 +130,22 @@ def excerpt(text: str, terms: tuple[str, ...]) -> str:
         if token != terms[-1] or tuple(t for t, _ in recent) != terms:
             continue
         first = recent[0][1]
-        left = max(0, first - 85)
-        right = min(len(text), end + 85)
-        while left and left < first and not text[left - 1].isspace():
-            left += 1
-        while right < len(text) and right > end and not text[right].isspace():
-            right -= 1
-        return (
-            ("…" if left else "")
-            + text[left:right].strip()
-            + ("…" if right < len(text) else "")
-        )
+        return context(text, first, end)
     return ""
+
+
+def context(text: str, first: int, end: int) -> str:
+    left = max(0, first - 85)
+    right = min(len(text), end + 85)
+    while left and left < first and not text[left - 1].isspace():
+        left += 1
+    while right < len(text) and right > end and not text[right].isspace():
+        right -= 1
+    return (
+        ("…" if left else "")
+        + text[left:right].strip()
+        + ("…" if right < len(text) else "")
+    )
 
 
 def _matches(db: sqlite3.Connection, phrase: str) -> Iterator[sqlite3.Row]:
@@ -253,5 +257,16 @@ def content_search(
                             "SELECT text FROM passages WHERE id=?", (part["id"],)
                         ).fetchone()[0]
                         snippets.append((_reference(part), excerpt(text, terms)))
-                result.hits.append(Hit(file, "Document phrase", 0, snippets, count))
+                result.hits.append(
+                    Hit(
+                        file,
+                        "Document phrase",
+                        0,
+                        snippets,
+                        count,
+                        page=selected[0]["page"],
+                        paragraph=selected[0]["paragraph"],
+                        match_type="phrase",
+                    )
+                )
     return result
