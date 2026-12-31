@@ -1,20 +1,30 @@
-# Hintleaf 0.1 architecture
+# Hintleaf 0.2 architecture
 
-The data flow is `CLI → scan → ScanResult → optional find_duplicates → DuplicateReport`.
-The engine has no terminal, storage or network dependency. A future interface
-can pass the same folder selection and cancellation event to a worker and
-display its result. All state lasts for one invocation.
+The CLI owns arguments, presentation, exit codes and Ctrl+C. It calls the same
+engine functions a desktop worker can use. Direct queries pass scanner records
+to search. Persistent queries stream SQLite candidates through the same ranker.
+Only explicit index operations write to the database.
 
 ## Components
 
 | File in src/hintleaf | Responsibility |
 | --- | --- |
-| __init__.py and core/__init__.py | Mark package boundaries without startup work |
-| __main__.py | Delegate module execution to the CLI |
+| `__init__.py` and `core/__init__.py` | Mark package boundaries without startup work |
+| `__main__.py` | Delegate module execution to the CLI |
 | cli.py | Parse options, handle Ctrl+C, time work, render results and set exit status |
 | core/models.py | Define immutable file snapshots and errors, plus mutable scan totals |
 | core/scanner.py | Traverse roots, filter entries and collect metadata |
 | core/identity.py | Check snapshots, hash candidates and separate aliases from copies |
+| search.py | Token offsets, metadata ranking and bounded retrieval |
+| index_cli.py | Index command arguments and summaries |
+| storage/database.py | Platform paths, schema, transactions and FTS5 detection |
+| storage/indexer.py | Manual reconciliation, pruning and indexed name search |
+| storage/sources.py | Restore FileInfo records and check access and root identity |
+| storage/content.py | Content version reuse, FTS5 queries and original excerpts |
+| extraction/models.py | Document, passage and resource limits |
+| extraction/readers.py | Text, PDF and Word readers |
+| extraction/worker.py | Isolated container parsing |
+| `extraction/__init__.py` | Format dispatch and timeout management |
 
 The installed version comes from pyproject.toml through importlib.metadata.
 An editable install lets tests exercise the package through its normal imports.
@@ -60,8 +70,9 @@ When at least two independent candidates remain, fingerprint reads each
 representative in 1 MiB chunks, including the zero-byte case. It compares the
 snapshot with both the pathname and open descriptor before and after reading.
 Matching SHA-256 digests group copies regardless of name. Candidates are
-checked again before reporting a matching group. Digests are transient
-report keys. A new scan recomputes results after edits, moves or deletions.
+checked again before reporting a matching group. Scan digests are transient
+report keys. Opt-in text indexing stores its own digests. A new scan
+recomputes results after edits, moves or deletions.
 
 ## Failure boundaries
 
@@ -87,27 +98,41 @@ Grouping uses O(F) references plus bounded read buffers. Sorting paths for
 display costs up to O(F log F). Large collections will eventually need
 streaming or batched storage. Single-threaded reads keep disk pressure low.
 
-## Synthetic benchmark
+## Persistent retrieval
 
-On Linux with the development environment active, run
+SQLite schema version 1 uses an application identifier, foreign keys and
+per-operation connections. The relationships are
 
-```sh
-for count in 100 1000 10000; do python benchmarks/scan.py "$count"; done
+```text
+roots 1 ── many membership many ── 1 files
+files many ── 0 or 1 documents
+documents 1 ── many passages
+passages.id ── terms.rowid (FTS5 for nonempty text)
 ```
 
-Each fresh process creates 100 eight-byte files per child directory. Each
-distinct value occurs twice, so every file requires hashing. Timings use
-perf_counter and exclude fixture creation, terminal output and cleanup.
-Peak resident memory uses Linux ru_maxrss and includes interpreter, setup,
-metadata and duplicate processing. The script checks counts and errors.
+A path is unique. The folded path is only a filter. Physical identity is
+stored independently of content on each path snapshot. Files can share
+a document by digest and extractor version without sharing permissions.
+A changed path loses its old document link before extraction. An update
+prunes unreferenced rows and a deletion trigger removes FTS entries.
 
-| Files | Directories | Pairs | Scan (s) | Comparison (s) | Peak RSS (MiB) |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 2 | 50 | 0.0016 | 0.0060 | 19.61 |
-| 1,000 | 11 | 500 | 0.0272 | 0.0764 | 20.76 |
-| 10,000 | 101 | 5,000 | 0.2026 | 0.6798 | 31.70 |
+Name search checks at most four mandatory substrings in SQLite before
+applying the full [ranking rules](search.md) in Python. This avoids SQLite
+LIKE case handling. With bounded names and term counts both routes remain
+linear in the number of files. Selecting K results from M matches costs up
+to O(M log K) and O(K) space plus a bounded folder token cache. Indexed
+search checks only matching paths on disk. A refresh still enumerates each
+registered root, including overlap, and uses indexed SQL lookups per path.
 
-One run per size on Linux x86-64, Intel Core i3-7100U, about 8 GB RAM,
-CPython 3.14.10. Recently written files can benefit from OS caching.
-These timings measure small-file overhead. Large media, slow drives and
-cold caches can produce very different results.
+Text indexing reads changed supported candidates, hashes bounded bytes and
+reuses matching versions. Memory includes one root scan, current document,
+normalized tokens, SQLite working memory and one optional parser worker.
+FTS query cost depends on posting lists, passage ordering and candidate count.
+Source verification adds linear work in the matching bytes. Within a single
+matching document, identifiers, size, mtime and ctime permit hard-link digest
+reuse for that query. Every path is still opened and checked independently. Even matches past
+the display limit are checked for accurate counts. A common word across large
+PDFs can therefore be expensive.
+
+See [index management](indexing.md), [document extraction](document-extraction.md)
+and [measurements](benchmarks.md).
