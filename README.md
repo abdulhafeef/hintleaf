@@ -2,82 +2,94 @@
 
 **Find what you remember. Rediscover what you forgot.**
 
-Hintleaf is an offline personal search project for finding documents even when
-their names and locations have slipped your mind.
+Hintleaf is a local personal search engine. Version 0.2.0 provides a command-line
+interface for finding files by remembered words, folder names or document text.
+You choose which folders to search and whether to keep an index.
 
-## Current status
+## Installation
 
-Version 0.1.0 is a command-line foundation for file discovery. It can inventory
-selected folders and report likely exact copies. Text search, indexing, previews
-and the desktop interface are [planned](docs/roadmap.md).
-
-- Scan multiple folder trees, including Unicode and Kannada paths.
-- Exclude hidden entries by default, filter extensions and skip names by glob.
-- Avoid repeated directory visits and skip symbolic links.
-- Optionally compare same-size files by SHA-256 and identify hard-linked names.
-- Continue past filesystem errors and stop with Ctrl+C.
-
-## Local installation
-
-Use Python 3.12 or newer. From the repository root on Linux or macOS, run
+Use Python 3.12 or newer. From a fresh checkout on Linux or macOS, run
 
 ```sh
-python3 -m venv .venv
+uv venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
+uv pip install -e '.[documents]'
 ```
 
-On Windows use `py -m venv .venv` and activate with
-`.venv\Scripts\Activate.ps1` in PowerShell. Validation so far is on Linux.
+With standard Python, use `python3 -m venv .venv` and
+`python -m pip install -e '.[documents]'` after activation. Windows users
+can run `py -m venv .venv` and `.venv\Scripts\Activate.ps1` in PowerShell.
+Linux tests cover Python 3.12, 3.13 and 3.14. Windows and macOS still need
+native validation.
 
-With uv, use `uv venv .venv`, activate it, then run
-`uv pip install -e '.[dev]'`. For just the CLI, replace `'.[dev]'` with
-`.`. The engine uses only the Python standard library.
+- `.` installs the standard-library core including TXT, Markdown and DOCX.
+- `'.[documents]'` adds selectable-text PDF support via pypdf.
+- `'.[dev,documents]'` includes pytest, Ruff and coverage for development.
 
-## Try it
+Document searches require SQLite FTS5. Filename search works without it.
 
-Replace the example directories with folders you want to inspect.
+## Search without saving anything
+
+Replace the example paths with folders you choose. Use `python -m hintleaf`
+or the installed `hintleaf` command.
 
 ```sh
-hintleaf --help
 hintleaf --version
-hintleaf scan --help
 hintleaf scan "sample notes"
-hintleaf scan "sample notes" "project archive" --duplicates
-hintleaf scan "sample notes" --ext txt --ext md --exclude "draft*" --exclude build
-hintleaf scan "sample notes" --include-hidden
+hintleaf scan "sample notes" "archive" --duplicates
+hintleaf search "cloud mod 4" --root "sample notes" --explain
+hintleaf search "AI notes" --root "sample notes" --root "archive" --ext pdf
+hintleaf search "ಕನ್ನಡ" --root "sample notes" --limit 10
 ```
 
-`python -m hintleaf` accepts the same arguments. Exclusions match individual
-file or folder names, case-sensitively. Quote globs to keep the shell from
-expanding them. Extensions match the final suffix without regard to case.
-Hidden or excluded directories are skipped as units. Filters also apply to
-the selected directory name.
+Scan and direct search skip hidden entries and symbolic links by default.
+Use `--include-hidden`, repeatable `--exclude 'draft*'` or `--ext md` to adjust
+selection. Exclusions match individual names case-sensitively, including
+selected folder names. Duplicate reports distinguish repeated directories,
+hard links and independent same-size files with matching SHA-256 fingerprints.
+No original is edited or removed.
 
-The default summary counts metadata records. Use `--duplicates` to print
-matching paths. Repeated roots do not add copies. A hard link is another
-name for the same underlying file. Matching hashes are evidence of identical
-content at scan time. Review the files yourself before acting on the results.
+## Save an index for repeated searches
 
-Exit codes are 0 for success, 1 for filesystem errors, 2 for invalid arguments
-and 130 for an interrupted scan. An interrupted scan reports partial counts.
+```sh
+hintleaf index add "archive"
+hintleaf search "project notes"
+hintleaf index add "sample notes" --content
+hintleaf search "Google File System" --content --ext pdf --passages 3
+hintleaf index status
+hintleaf index refresh
+hintleaf index remove "sample notes"
+```
 
-## Privacy
+An ordinary `index add` stores metadata only and revokes any prior content
+permission for that root. Adding a folder with
+`--content` also stores extracted text. A search without `--root` uses the
+saved index. Run `index refresh` after edits, moves or deletions. Content
+queries verify sources on disk, so broad searches can take longer.
+`index clear` asks before forgetting all indexed data. It leaves originals intact.
 
-Only supply folders you want inspected. A scan includes mounted folders below
-those roots, so choose local trees for fully offline operation. Hintleaf has
-no telemetry, cloud calls, background scanning or persistent index. The engine
-opens documents only for reading during duplicate checks. The OS may update
-access times. Duplicate output and warnings can reveal paths in your terminal.
+## Privacy and limits
+
+There is no telemetry, background monitoring or cloud processing. Choose local
+folders carefully because mounted subfolders are included. The index is
+**unencrypted**. Linux defaults to `$XDG_DATA_HOME/hintleaf/index.sqlite3`
+or `~/.local/share/hintleaf/index.sqlite3`. Set `HINTLEAF_INDEX` to a dedicated
+file in a private directory to use another location. Removing records does not guarantee secure erasure.
+Search output can contain private paths and excerpts. Reading files may update
+OS access times.
+
+See [search](docs/search.md), [indexing and recovery](docs/indexing.md),
+[format limits](docs/document-extraction.md), [architecture](docs/architecture.md)
+and [measurements](docs/benchmarks.md). Heading-specific search, OCR, the desktop
+interface and semantic retrieval remain on the [roadmap](docs/roadmap.md).
 
 ## Development
 
 ```sh
+uv pip install -e '.[dev,documents]'
 python -m pytest
 ruff check .
 ruff format --check .
 ```
 
-See [Contributing](CONTRIBUTING.md), [Architecture and benchmarks](docs/architecture.md)
-and the [roadmap](docs/roadmap.md). The next milestone is a small, testable
-filename and path search over a scan result.
+See [Contributing](CONTRIBUTING.md) for synthetic fixture and benchmark guidance.
